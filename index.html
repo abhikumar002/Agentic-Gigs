@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Ball in Rotating Hexagon</title>
+  <style>
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: radial-gradient(1200px 800px at 30% 20%, #0f172a, #0b1022 60%, #070b18 100%);
+      color: #e2e8f0;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, Noto Sans, Helvetica Neue, Arial, "Apple Color Emoji", "Segoe UI Emoji";
+      overflow: hidden;
+    }
+    #app {
+      position: fixed;
+      inset: 0;
+      display: grid;
+      place-items: center;
+    }
+    canvas {
+      width: min(92vmin, 1200px);
+      height: min(92vmin, 1200px);
+      filter: drop-shadow(0 8px 20px rgba(0,0,0,0.5));
+      border-radius: 12px;
+      background: linear-gradient(160deg, rgba(255,255,255,0.03), rgba(255,255,255,0.01));
+    }
+    .hud {
+      position: fixed;
+      left: 50%;
+      bottom: 18px;
+      transform: translateX(-50%);
+      font-size: 12px;
+      letter-spacing: 0.02em;
+      opacity: 0.8;
+      user-select: none;
+    }
+    .hud kbd {
+      background: rgba(255,255,255,0.08);
+      padding: 2px 6px;
+      border-radius: 4px;
+      border: 1px solid rgba(255,255,255,0.1);
+    }
+  </style>
+  <meta name="description" content="A gravity-driven ball bouncing inside a counterclockwise rotating hexagon. Pure HTML canvas." />
+  <meta name="theme-color" content="#0f172a" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cpath fill='%23a5b4fc' d='M50 3l41 23v48L50 97 9 74V26z'/%3E%3Ccircle cx='50' cy='50' r='9' fill='%23e2e8f0'/%3E%3C/svg%3E" />
+</head>
+<body>
+  <div id="app">
+    <canvas id="scene" aria-label="Ball inside rotating hexagon"></canvas>
+  </div>
+  <div class="hud">Drag to toss the ball • <kbd>R</kbd> reset</div>
+
+  <script>
+    (function () {
+      const canvas = document.getElementById('scene');
+      const ctx = canvas.getContext('2d', { alpha: true });
+
+      // Responsive pixel-perfect sizing
+      function resize() {
+        const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+        const cssWidth = canvas.clientWidth;
+        const cssHeight = canvas.clientHeight;
+        canvas.width = Math.round(cssWidth * dpr);
+        canvas.height = Math.round(cssHeight * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+      window.addEventListener('resize', resize);
+
+      // Simulation parameters
+      const gravityPixelsPerSecondSquared = 1200; // gravity strength
+      const restitution = 0.84; // bounciness [0,1]
+      const angularVelocityRadiansPerSecond = 0.55; // hexagon CCW rotation speed
+
+      // Hexagon definition
+      const hexagon = {
+        centerX: 0,
+        centerY: 0,
+        radius: 0,
+        angle: 0
+      };
+
+      // Ball state
+      const ball = {
+        positionX: 0,
+        positionY: 0,
+        velocityX: 0,
+        velocityY: 0,
+        radius: 12
+      };
+
+      function initializeScene() {
+        resize();
+        const w = canvas.clientWidth;
+        const h = canvas.clientHeight;
+        hexagon.centerX = w / 2;
+        hexagon.centerY = h / 2;
+        hexagon.radius = Math.max(80, Math.min(w, h) * 0.35);
+        hexagon.angle = 0;
+
+        // Start the ball somewhere near the top-left inside the hexagon
+        ball.radius = Math.max(8, Math.min(w, h) * 0.012);
+        ball.positionX = hexagon.centerX - hexagon.radius * 0.35;
+        ball.positionY = hexagon.centerY - hexagon.radius * 0.65;
+        ball.velocityX = 120;
+        ball.velocityY = 0;
+      }
+
+      // Utility: create hexagon vertices (CCW)
+      function computeHexagonVertices(centerX, centerY, radius, angle) {
+        const vertices = [];
+        for (let i = 0; i < 6; i++) {
+          const theta = angle + i * (Math.PI / 3);
+          const x = centerX + radius * Math.cos(theta);
+          const y = centerY + radius * Math.sin(theta);
+          vertices.push({ x, y });
+        }
+        return vertices;
+      }
+
+      // Utility: project and collide ball with convex polygon defined by vertices (CCW)
+      // Uses inward face normals, moving-wall reflection, and positional correction
+      function resolveBallPolygonCollision(vertices, polygonCenterX, polygonCenterY, angularVelocity, restitution) {
+        let maximumPenetration = -Infinity;
+        let collisionNormalX = 0;
+        let collisionNormalY = 0;
+        let contactPointX = 0;
+        let contactPointY = 0;
+
+        for (let i = 0; i < vertices.length; i++) {
+          const vertexA = vertices[i];
+          const vertexB = vertices[(i + 1) % vertices.length];
+          const edgeX = vertexB.x - vertexA.x;
+          const edgeY = vertexB.y - vertexA.y;
+
+          // For CCW vertex order, inward normal is (-dy, dx)
+          const inwardNormalX = -edgeY;
+          const inwardNormalY = edgeX;
+          const inwardNormalLength = Math.hypot(inwardNormalX, inwardNormalY) || 1;
+          const normalX = inwardNormalX / inwardNormalLength;
+          const normalY = inwardNormalY / inwardNormalLength;
+
+          // Signed distance from ball surface to edge (positive => outside)
+          const ballToEdgeX = ball.positionX - vertexA.x;
+          const ballToEdgeY = ball.positionY - vertexA.y;
+          const signedDistance = (ballToEdgeX * normalX + ballToEdgeY * normalY) - ball.radius;
+
+          if (signedDistance > maximumPenetration) {
+            maximumPenetration = signedDistance;
+            collisionNormalX = normalX;
+            collisionNormalY = normalY;
+
+            // Closest point on the edge segment for wall-velocity sampling
+            const t = Math.max(0, Math.min(1, ((ball.positionX - vertexA.x) * edgeX + (ball.positionY - vertexA.y) * edgeY) / (edgeX * edgeX + edgeY * edgeY)));
+            contactPointX = vertexA.x + t * edgeX;
+            contactPointY = vertexA.y + t * edgeY;
+          }
+        }
+
+        // If maximumPenetration <= 0, we are inside or touching all faces (no correction needed)
+        if (maximumPenetration > 0) {
+          // Positional correction: push the ball back inside along the most separating face normal
+          ball.positionX -= collisionNormalX * maximumPenetration;
+          ball.positionY -= collisionNormalY * maximumPenetration;
+
+          // Relative velocity at contact (ball relative to moving wall point)
+          const relativePositionX = contactPointX - polygonCenterX;
+          const relativePositionY = contactPointY - polygonCenterY;
+          // v_wall = omega × r  => (vx, vy) = omega * (-ry, rx)
+          const wallVelocityX = angularVelocity * (-relativePositionY);
+          const wallVelocityY = angularVelocity * (relativePositionX);
+
+          const relativeVelocityX = ball.velocityX - wallVelocityX;
+          const relativeVelocityY = ball.velocityY - wallVelocityY;
+
+          // If approaching the face (vn < 0), reflect in wall's frame
+          const normalSpeed = relativeVelocityX * collisionNormalX + relativeVelocityY * collisionNormalY;
+          if (normalSpeed < 0) {
+            const reflectedNormalSpeed = -normalSpeed * restitution;
+            const deltaNormalSpeed = reflectedNormalSpeed - normalSpeed; // (-(vn) * e - vn) = -(1+e)vn
+            ball.velocityX += deltaNormalSpeed * collisionNormalX;
+            ball.velocityY += deltaNormalSpeed * collisionNormalY;
+          }
+        }
+      }
+
+      // Render helpers
+      function drawHexagon(vertices) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(vertices[0].x, vertices[0].y);
+        for (let i = 1; i < vertices.length; i++) {
+          ctx.lineTo(vertices[i].x, vertices[i].y);
+        }
+        ctx.closePath();
+
+        // Fill
+        const gradient = ctx.createLinearGradient(hexagon.centerX - hexagon.radius, hexagon.centerY - hexagon.radius, hexagon.centerX + hexagon.radius, hexagon.centerY + hexagon.radius);
+        gradient.addColorStop(0, 'rgba(99, 102, 241, 0.16)');
+        gradient.addColorStop(1, 'rgba(56, 189, 248, 0.10)');
+        ctx.fillStyle = gradient;
+        ctx.fill();
+
+        // Stroke
+        ctx.lineWidth = Math.max(2, hexagon.radius * 0.02);
+        ctx.strokeStyle = 'rgba(165, 180, 252, 0.85)';
+        ctx.shadowColor = 'rgba(99, 102, 241, 0.4)';
+        ctx.shadowBlur = 16;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      function drawBall() {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(ball.positionX, ball.positionY, ball.radius, 0, Math.PI * 2);
+        const radial = ctx.createRadialGradient(ball.positionX - ball.radius * 0.4, ball.positionY - ball.radius * 0.5, ball.radius * 0.2, ball.positionX, ball.positionY, ball.radius);
+        radial.addColorStop(0, '#e2e8f0');
+        radial.addColorStop(1, '#94a3b8');
+        ctx.fillStyle = radial;
+        ctx.shadowColor = 'rgba(0,0,0,0.35)';
+        ctx.shadowBlur = 8;
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Input: drag to flick
+      let isDragging = false;
+      let dragStartX = 0;
+      let dragStartY = 0;
+      let previousDragX = 0;
+      let previousDragY = 0;
+      function pointerPositionFromEvent(ev) {
+        const rect = canvas.getBoundingClientRect();
+        return {
+          x: ev.clientX - rect.left,
+          y: ev.clientY - rect.top
+        };
+      }
+      canvas.addEventListener('pointerdown', (ev) => {
+        isDragging = true;
+        const p = pointerPositionFromEvent(ev);
+        dragStartX = previousDragX = p.x;
+        dragStartY = previousDragY = p.y;
+      });
+      window.addEventListener('pointermove', (ev) => {
+        if (!isDragging) return;
+        const p = pointerPositionFromEvent(ev);
+        const vx = (p.x - previousDragX) * 60; // simple velocity estimate
+        const vy = (p.y - previousDragY) * 60;
+        previousDragX = p.x;
+        previousDragY = p.y;
+        // Soft move the ball with the pointer while dragging
+        ball.positionX = p.x;
+        ball.positionY = p.y;
+        ball.velocityX = vx;
+        ball.velocityY = vy;
+      });
+      window.addEventListener('pointerup', () => { isDragging = false; });
+      window.addEventListener('pointercancel', () => { isDragging = false; });
+
+      window.addEventListener('keydown', (e) => {
+        if (e.key.toLowerCase() === 'r') {
+          initializeScene();
+        }
+      });
+
+      // Main loop (fixed-step integrator)
+      let lastTimeMs = performance.now();
+      let accumulator = 0;
+      const fixedTimeStep = 1 / 120; // physics step
+
+      function step(timeMs) {
+        const frameSeconds = Math.min(0.05, (timeMs - lastTimeMs) / 1000);
+        lastTimeMs = timeMs;
+        accumulator += frameSeconds;
+
+        // Physics update(s)
+        while (accumulator >= fixedTimeStep) {
+          const dt = fixedTimeStep;
+
+          // Hexagon rotation CCW
+          hexagon.angle += angularVelocityRadiansPerSecond * dt;
+
+          // Gravity
+          if (!isDragging) {
+            ball.velocityY += gravityPixelsPerSecondSquared * dt;
+          }
+
+          // Integrate
+          ball.positionX += ball.velocityX * dt;
+          ball.positionY += ball.velocityY * dt;
+
+          // Collide with rotating hexagon
+          const verts = computeHexagonVertices(hexagon.centerX, hexagon.centerY, hexagon.radius, hexagon.angle);
+          resolveBallPolygonCollision(verts, hexagon.centerX, hexagon.centerY, angularVelocityRadiansPerSecond, restitution);
+
+          accumulator -= dt;
+        }
+
+        // Render
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        const vertices = computeHexagonVertices(hexagon.centerX, hexagon.centerY, hexagon.radius, hexagon.angle);
+        drawHexagon(vertices);
+        drawBall();
+
+        requestAnimationFrame(step);
+      }
+
+      // Kickoff
+      initializeScene();
+      requestAnimationFrame(step);
+    })();
+  </script>
+</body>
+</html>
+
