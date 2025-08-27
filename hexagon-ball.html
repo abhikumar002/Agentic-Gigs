@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ball in Rotating Hexagon</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background: linear-gradient(135deg, #1e3c72, #2a5298);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            font-family: Arial, sans-serif;
+        }
+        
+        .container {
+            text-align: center;
+            color: white;
+        }
+        
+        h1 {
+            margin-bottom: 20px;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.5);
+        }
+        
+        canvas {
+            border: 3px solid #fff;
+            border-radius: 10px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.3);
+            background: #000;
+        }
+        
+        .controls {
+            margin-top: 20px;
+        }
+        
+        button {
+            background: #4CAF50;
+            border: none;
+            color: white;
+            padding: 10px 20px;
+            margin: 0 10px;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 16px;
+            transition: background 0.3s;
+        }
+        
+        button:hover {
+            background: #45a049;
+        }
+        
+        button:disabled {
+            background: #666;
+            cursor: not-allowed;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Ball in Rotating Hexagon</h1>
+        <canvas id="gameCanvas" width="600" height="600"></canvas>
+        <div class="controls">
+            <button id="startBtn">Start</button>
+            <button id="pauseBtn" disabled>Pause</button>
+            <button id="resetBtn">Reset</button>
+        </div>
+    </div>
+
+    <script>
+        class HexagonBallGame {
+            constructor() {
+                this.canvas = document.getElementById('gameCanvas');
+                this.ctx = this.canvas.getContext('2d');
+                this.width = this.canvas.width;
+                this.height = this.canvas.height;
+                this.centerX = this.width / 2;
+                this.centerY = this.height / 2;
+                
+                // Game state
+                this.isRunning = false;
+                this.animationId = null;
+                
+                // Hexagon properties
+                this.hexagonRadius = 200;
+                this.hexagonRotation = 0;
+                this.rotationSpeed = 0.02; // radians per frame
+                
+                // Ball properties
+                this.ball = {
+                    x: this.centerX,
+                    y: this.centerY - 50,
+                    radius: 15,
+                    vx: 0,
+                    vy: 0,
+                    gravity: 0.3,
+                    bounce: 0.8,
+                    friction: 0.99
+                };
+                
+                // Hexagon vertices (will be calculated)
+                this.hexagonVertices = [];
+                this.updateHexagonVertices();
+                
+                this.setupEventListeners();
+                this.draw();
+            }
+            
+            setupEventListeners() {
+                document.getElementById('startBtn').addEventListener('click', () => this.start());
+                document.getElementById('pauseBtn').addEventListener('click', () => this.pause());
+                document.getElementById('resetBtn').addEventListener('click', () => this.reset());
+            }
+            
+            updateHexagonVertices() {
+                this.hexagonVertices = [];
+                for (let i = 0; i < 6; i++) {
+                    const angle = (i * Math.PI / 3) + this.hexagonRotation;
+                    const x = this.centerX + this.hexagonRadius * Math.cos(angle);
+                    const y = this.centerY + this.hexagonRadius * Math.sin(angle);
+                    this.hexagonVertices.push({ x, y });
+                }
+            }
+            
+            // Check if point is inside hexagon
+            isPointInHexagon(px, py) {
+                let inside = false;
+                for (let i = 0, j = this.hexagonVertices.length - 1; i < this.hexagonVertices.length; j = i++) {
+                    const xi = this.hexagonVertices[i].x;
+                    const yi = this.hexagonVertices[i].y;
+                    const xj = this.hexagonVertices[j].x;
+                    const yj = this.hexagonVertices[j].y;
+                    
+                    if (((yi > py) !== (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi) + xi)) {
+                        inside = !inside;
+                    }
+                }
+                return inside;
+            }
+            
+            // Get distance from point to line segment
+            distanceToLineSegment(px, py, x1, y1, x2, y2) {
+                const A = px - x1;
+                const B = py - y1;
+                const C = x2 - x1;
+                const D = y2 - y1;
+                
+                const dot = A * C + B * D;
+                const lenSq = C * C + D * D;
+                let param = -1;
+                
+                if (lenSq !== 0) {
+                    param = dot / lenSq;
+                }
+                
+                let xx, yy;
+                
+                if (param < 0) {
+                    xx = x1;
+                    yy = y1;
+                } else if (param > 1) {
+                    xx = x2;
+                    yy = y2;
+                } else {
+                    xx = x1 + param * C;
+                    yy = y1 + param * D;
+                }
+                
+                const dx = px - xx;
+                const dy = py - yy;
+                return Math.sqrt(dx * dx + dy * dy);
+            }
+            
+            // Check collision with hexagon edges
+            checkCollision() {
+                const ball = this.ball;
+                let collision = false;
+                let normalX = 0, normalY = 0;
+                let minDistance = Infinity;
+                
+                for (let i = 0; i < this.hexagonVertices.length; i++) {
+                    const v1 = this.hexagonVertices[i];
+                    const v2 = this.hexagonVertices[(i + 1) % this.hexagonVertices.length];
+                    
+                    const distance = this.distanceToLineSegment(ball.x, ball.y, v1.x, v1.y, v2.x, v2.y);
+                    
+                    if (distance < ball.radius && distance < minDistance) {
+                        minDistance = distance;
+                        collision = true;
+                        
+                        // Calculate normal vector
+                        const dx = v2.x - v1.x;
+                        const dy = v2.y - v1.y;
+                        const length = Math.sqrt(dx * dx + dy * dy);
+                        
+                        // Normal pointing inward
+                        normalX = -dy / length;
+                        normalY = dx / length;
+                        
+                        // Make sure normal points toward center
+                        const toCenterX = this.centerX - ball.x;
+                        const toCenterY = this.centerY - ball.y;
+                        if (normalX * toCenterX + normalY * toCenterY < 0) {
+                            normalX = -normalX;
+                            normalY = -normalY;
+                        }
+                    }
+                }
+                
+                if (collision) {
+                    // Move ball outside hexagon
+                    ball.x += normalX * (ball.radius - minDistance + 1);
+                    ball.y += normalY * (ball.radius - minDistance + 1);
+                    
+                    // Reflect velocity
+                    const dotProduct = ball.vx * normalX + ball.vy * normalY;
+                    ball.vx -= 2 * dotProduct * normalX;
+                    ball.vy -= 2 * dotProduct * normalY;
+                    
+                    // Apply bounce and friction
+                    ball.vx *= this.ball.bounce;
+                    ball.vy *= this.ball.bounce;
+                }
+            }
+            
+            update() {
+                if (!this.isRunning) return;
+                
+                // Update hexagon rotation
+                this.hexagonRotation += this.rotationSpeed;
+                this.updateHexagonVertices();
+                
+                // Update ball physics
+                const ball = this.ball;
+                
+                // Apply gravity
+                ball.vy += ball.gravity;
+                
+                // Apply friction
+                ball.vx *= ball.friction;
+                ball.vy *= ball.friction;
+                
+                // Update position
+                ball.x += ball.vx;
+                ball.y += ball.vy;
+                
+                // Check collision with hexagon
+                this.checkCollision();
+                
+                // Keep ball within reasonable bounds (prevent it from going too far)
+                const maxDistance = this.hexagonRadius + 100;
+                const distanceFromCenter = Math.sqrt(
+                    (ball.x - this.centerX) ** 2 + (ball.y - this.centerY) ** 2
+                );
+                
+                if (distanceFromCenter > maxDistance) {
+                    const angle = Math.atan2(ball.y - this.centerY, ball.x - this.centerX);
+                    ball.x = this.centerX + Math.cos(angle) * maxDistance;
+                    ball.y = this.centerY + Math.sin(angle) * maxDistance;
+                    ball.vx *= 0.5;
+                    ball.vy *= 0.5;
+                }
+            }
+            
+            draw() {
+                // Clear canvas
+                this.ctx.fillStyle = '#000';
+                this.ctx.fillRect(0, 0, this.width, this.height);
+                
+                // Draw hexagon
+                this.ctx.strokeStyle = '#00ff00';
+                this.ctx.lineWidth = 3;
+                this.ctx.beginPath();
+                this.ctx.moveTo(this.hexagonVertices[0].x, this.hexagonVertices[0].y);
+                for (let i = 1; i < this.hexagonVertices.length; i++) {
+                    this.ctx.lineTo(this.hexagonVertices[i].x, this.hexagonVertices[i].y);
+                }
+                this.ctx.closePath();
+                this.ctx.stroke();
+                
+                // Draw hexagon center
+                this.ctx.fillStyle = '#00ff00';
+                this.ctx.beginPath();
+                this.ctx.arc(this.centerX, this.centerY, 3, 0, Math.PI * 2);
+                this.ctx.fill();
+                
+                // Draw ball
+                this.ctx.fillStyle = '#ff4444';
+                this.ctx.beginPath();
+                this.ctx.arc(this.ball.x, this.ball.y, this.ball.radius, 0, Math.PI * 2);
+                this.ctx.fill();
+                
+                // Draw ball shadow
+                this.ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
+                this.ctx.beginPath();
+                this.ctx.arc(this.ball.x + 2, this.ball.y + 2, this.ball.radius, 0, Math.PI * 2);
+                this.ctx.fill();
+                
+                // Draw velocity vector (for debugging)
+                if (this.isRunning) {
+                    this.ctx.strokeStyle = '#ffff00';
+                    this.ctx.lineWidth = 2;
+                    this.ctx.beginPath();
+                    this.ctx.moveTo(this.ball.x, this.ball.y);
+                    this.ctx.lineTo(this.ball.x + this.ball.vx * 5, this.ball.y + this.ball.vy * 5);
+                    this.ctx.stroke();
+                }
+            }
+            
+            animate() {
+                this.update();
+                this.draw();
+                this.animationId = requestAnimationFrame(() => this.animate());
+            }
+            
+            start() {
+                if (!this.isRunning) {
+                    this.isRunning = true;
+                    document.getElementById('startBtn').disabled = true;
+                    document.getElementById('pauseBtn').disabled = false;
+                    this.animate();
+                }
+            }
+            
+            pause() {
+                this.isRunning = false;
+                if (this.animationId) {
+                    cancelAnimationFrame(this.animationId);
+                }
+                document.getElementById('startBtn').disabled = false;
+                document.getElementById('pauseBtn').disabled = true;
+            }
+            
+            reset() {
+                this.pause();
+                this.hexagonRotation = 0;
+                this.ball.x = this.centerX;
+                this.ball.y = this.centerY - 50;
+                this.ball.vx = 0;
+                this.ball.vy = 0;
+                this.updateHexagonVertices();
+                this.draw();
+            }
+        }
+        
+        // Initialize game when page loads
+        window.addEventListener('load', () => {
+            new HexagonBallGame();
+        });
+    </script>
+</body>
+</html>
